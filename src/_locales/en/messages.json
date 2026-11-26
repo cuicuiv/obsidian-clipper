@@ -878,6 +878,15 @@
 	"refresh": {
 		"message": "Refresh"
 	},
+	"addHighlightNote": {
+		"message": "Add note"
+	},
+	"editHighlightNote": {
+		"message": "Edit note"
+	},
+	"highlightNote": {
+		"message": "Highlight note"
+	},
 	"remove": {
 		"message": "Remove"
 	},

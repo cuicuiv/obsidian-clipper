@@ -878,6 +878,15 @@
 	"refresh": {
 		"message": "刷新"
 	},
+	"addHighlightNote": {
+		"message": "添加批注"
+	},
+	"editHighlightNote": {
+		"message": "编辑批注"
+	},
+	"highlightNote": {
+		"message": "高亮批注"
+	},
 	"remove": {
 		"message": "移除"
 	},

@@ -10,6 +10,10 @@ import {
 	saveHighlights,
 	updateHighlights,
 	updateHighlighterMenu,
+	getHighlightNotes,
+	saveHighlightNotes,
+	isHighlightPaintCurrent,
+	repositionHighlights,
 } from './highlighter';
 import { throttle } from './throttle';
 import { getElementByXPath, isDarkColor, setElementHTML } from './dom-utils';
@@ -21,7 +25,7 @@ let touchStartY: number = 0;
 let isTouchMoved: boolean = false;
 
 const IGNORED_BOUNDARY_SELECTOR =
-	'.obsidian-highlighter-menu, .obsidian-reader-settings, .transcript-segment > strong, .obsidian-highlight-delete, .obsidian-selection-action';
+	'.obsidian-highlighter-menu, .obsidian-reader-settings, .transcript-segment > strong, .obsidian-highlight-actions, .obsidian-selection-action';
 
 // --- Custom Highlight API (for type: 'text' highlights) ---
 //
@@ -34,34 +38,46 @@ const IGNORED_BOUNDARY_SELECTOR =
 // If unavailable the renderer silently no-ops.
 
 const USER_HIGHLIGHT_NAME = 'obsidian-highlight';
+const ANNOTATED_HIGHLIGHT_NAME = 'obsidian-annotated-highlight';
 // Priority below transcript-playback (default 0) so audio playback highlights
 // paint on top inside transcripts.
 const USER_HIGHLIGHT_PRIORITY = -1;
 
 interface CSSHighlightsRegistry {
 	set(name: string, value: unknown): void;
+	get(name: string): HighlightInstance | undefined;
 	delete(name: string): void;
 }
 interface HighlightInstance {
 	add(range: Range): void;
+	has(range: Range): boolean;
+	delete(range: Range): boolean;
 	clear(): void;
 	priority: number;
 }
 
-let userHighlight: HighlightInstance | null = null;
+const userHighlights = new Map<string, HighlightInstance>();
 // Map of highlight id → list of Ranges. One stored highlight may produce
 // multiple ranges in edge cases (future-proofing); today it's always one.
 const textHighlightRanges = new Map<string, Range[]>();
+const rangeEndpoints = new WeakMap<Range, [Node, Node]>();
+let textPaintAttempted = false;
 
 function getHighlightRegistry(): CSSHighlightsRegistry | null {
-	const registry = (CSS as unknown as { highlights?: CSSHighlightsRegistry }).highlights;
+	const registry = (globalThis.CSS as unknown as { highlights?: CSSHighlightsRegistry } | undefined)?.highlights;
 	return registry ?? null;
 }
 
 let highlightApiWarned = false;
-function ensureUserHighlight(): HighlightInstance | null {
-	if (userHighlight) return userHighlight;
+function ensureUserHighlight(name: string): HighlightInstance | null {
 	const registry = getHighlightRegistry();
+	const existing = userHighlights.get(name);
+	if (registry && existing) {
+		// The page shares this registry and may clear or replace our named entry.
+		// Re-register our own object only when an existing render is requested.
+		if (registry.get(name) !== existing) registry.set(name, existing);
+		return existing;
+	}
 	const HighlightCtor = (window as unknown as { Highlight?: new () => HighlightInstance }).Highlight;
 	if (!registry || !HighlightCtor) {
 		if (!highlightApiWarned) {
@@ -70,10 +86,11 @@ function ensureUserHighlight(): HighlightInstance | null {
 		}
 		return null;
 	}
-	userHighlight = new HighlightCtor();
-	userHighlight.priority = USER_HIGHLIGHT_PRIORITY;
-	registry.set(USER_HIGHLIGHT_NAME, userHighlight);
-	return userHighlight;
+	const highlight = new HighlightCtor();
+	highlight.priority = USER_HIGHLIGHT_PRIORITY;
+	registry.set(name, highlight);
+	userHighlights.set(name, highlight);
+	return highlight;
 }
 
 // Locate the text node containing a given character offset within an element.
@@ -117,30 +134,24 @@ type RenderableTextHighlight = {
 	textQuote?: TextQuoteAnchor;
 };
 
-export function renderTextHighlight(highlight: RenderableTextHighlight): void {
-	const hl = ensureUserHighlight();
+export function renderTextHighlight(highlight: RenderableTextHighlight, hasNotes = false): void {
+	const hl = ensureUserHighlight(hasNotes ? ANNOTATED_HIGHLIGHT_NAME : USER_HIGHLIGHT_NAME);
 	if (!hl) return;
 
-	// Primary: resolve by stored XPath + character offsets.
-	let range = buildTextRangeFromXPath(highlight);
-
-	// Fallback: the XPath didn't resolve against the current DOM (or resolved to
-	// the wrong text). This happens whenever the highlight was made against a
-	// different DOM than the one now showing — live vs reader, or a reader view
-	// regenerated on re-entry. Re-anchor by the highlighted text instead.
-	if (!range) {
-		range = buildTextRangeFromQuote(highlight);
-	}
-
-	if (!range) return;
-	hl.add(range);
-	const existing = textHighlightRanges.get(highlight.id);
-	if (existing) existing.push(range);
-	else textHighlightRanges.set(highlight.id, [range]);
+	const range = locateTextHighlight(highlight, getNormalizedTextIndex);
+	if (range) trackTextHighlight(highlight.id, hl, range);
 }
 
-function buildTextRangeFromXPath(highlight: RenderableTextHighlight): Range | null {
-	const container = getElementByXPath(highlight.xpath);
+function trackTextHighlight(id: string, hl: HighlightInstance, range: Range): void {
+	hl.add(range);
+	rangeEndpoints.set(range, [range.startContainer, range.endContainer]);
+	const existing = textHighlightRanges.get(id);
+	if (existing) existing.push(range);
+	else textHighlightRanges.set(id, [range]);
+}
+
+function buildTextRangeFromXPath(highlight: RenderableTextHighlight, expected = highlightExactText(highlight), logError = true,
+	container = getElementByXPath(highlight.xpath)): Range | null {
 	if (!container) return null;
 	const start = findTextNodeAtOffset(container, highlight.startOffset);
 	const end = findTextNodeAtOffset(container, highlight.endOffset);
@@ -153,51 +164,36 @@ function buildTextRangeFromXPath(highlight: RenderableTextHighlight): Range | nu
 		// Guard against a stale XPath that resolves to a *different* element in
 		// the current DOM: if the resolved text doesn't match the stored
 		// content, reject it so the quote fallback can re-anchor by text.
-		const expected = highlightExactText(highlight);
 		if (expected && normalizeText(range.toString()) !== expected) return null;
 		return range;
 	} catch (e) {
-		console.warn('Failed to build Range from XPath for text highlight', highlight.xpath, e);
+		if (logError) console.warn('Failed to build Range from XPath for text highlight', highlight.xpath, e);
 		return null;
 	}
 }
 
-// Re-anchor a highlight by its text when the XPath is stale. Matching is done
-// in whitespace-normalized space (so the same prose matches across DOMs that
-// space it differently) and scoped to the article (so UI chrome isn't matched).
-// When the exact text occurs more than once, the stored prefix/suffix context
-// picks the right occurrence. The match maps back to live DOM nodes, so a
-// highlight spanning inline elements (a link mid-sentence) still resolves.
-function buildTextRangeFromQuote(highlight: RenderableTextHighlight): Range | null {
+// A verified XPath can identify a duplicate. Without one, only accept a
+// unique quote or a single match with complete saved context.
+function locateTextHighlight(highlight: RenderableTextHighlight, getIndex: () => NormalizedTextIndex): Range | null {
 	const exact = highlightExactText(highlight);
-	if (!exact) return null;
+	const xpathRange = highlight.xpath ? buildTextRangeFromXPath(highlight, exact) : null;
+	if (!exact || xpathRange) return xpathRange;
 
-	const index = getNormalizedTextIndex();
-	// Collapse internal whitespace but keep the edge adjacent to the exact text:
-	// commonSuffixLength/commonPrefixLength compare from that boundary, so the
-	// space between the context and the highlighted text must be preserved.
-	const prefix = collapseWhitespace(highlight.textQuote?.prefix || '');
-	const suffix = collapseWhitespace(highlight.textQuote?.suffix || '');
+	const index = getIndex();
+	const match = matchTextQuote(index, exact, collapseWhitespace(highlight.textQuote?.prefix ?? ''),
+		collapseWhitespace(highlight.textQuote?.suffix ?? ''));
+	if (match.bestStart < 0 || match.ambiguous) return null;
+	return createQuoteRange(index, match.bestStart, exact.length);
+}
 
-	// Pick the occurrence whose surrounding text best matches the stored context.
-	let bestStart = -1;
-	let bestScore = -1;
-	for (let from = 0; from <= index.text.length;) {
-		const start = index.text.indexOf(exact, from);
-		if (start === -1) break;
-		const before = index.text.slice(Math.max(0, start - prefix.length), start);
-		const after = index.text.slice(start + exact.length, start + exact.length + suffix.length);
-		const score = commonSuffixLength(before, prefix) + commonPrefixLength(after, suffix);
-		if (score > bestScore) {
-			bestScore = score;
-			bestStart = start;
-		}
-		from = start + Math.max(1, exact.length);
-	}
-	if (bestStart === -1) return null;
+function freshTextIndex() {
+	let index: NormalizedTextIndex | undefined;
+	return () => index ??= buildNormalizedTextIndex(getTextSearchRoot());
+}
 
+function createQuoteRange(index: NormalizedTextIndex, bestStart: number, length: number, logError = true): Range | null {
 	const start = domPositionForNormalizedOffset(index, bestStart);
-	const end = domPositionForNormalizedOffset(index, bestStart + exact.length - 1);
+	const end = domPositionForNormalizedOffset(index, bestStart + length - 1);
 	if (!start || !end) return null;
 	try {
 		const range = document.createRange();
@@ -205,16 +201,42 @@ function buildTextRangeFromQuote(highlight: RenderableTextHighlight): Range | nu
 		range.setEnd(end.node, end.offset + 1); // end is the last matched char; range ends after it
 		return range.collapsed ? null : range;
 	} catch (e) {
-		console.warn('Failed to build Range from text quote', e);
+		if (logError) console.warn('Failed to build Range from text quote', e);
 		return null;
 	}
+}
+
+function matchTextQuote(index: NormalizedTextIndex, exact: string, prefix: string, suffix: string) {
+	let bestStart = -1;
+	let bestScore = -1;
+	let bestTies = 0;
+	let occurrences = 0;
+	for (let from = 0; from <= index.text.length;) {
+		const start = index.text.indexOf(exact, from);
+		if (start === -1) break;
+		occurrences++;
+		const before = index.text.slice(Math.max(0, start - prefix.length), start);
+		const after = index.text.slice(start + exact.length, start + exact.length + suffix.length);
+		const score = commonSuffixLength(before, prefix) + commonPrefixLength(after, suffix);
+		if (score > bestScore) {
+			bestScore = score;
+			bestStart = start;
+			bestTies = 1;
+		} else if (score === bestScore) {
+			bestTies++;
+		}
+		from = start + 1;
+	}
+	// A repeated quote is reliably identified only by a unique full context match.
+	const ambiguous = occurrences > 1 && (bestTies !== 1 || bestScore !== prefix.length + suffix.length);
+	return { bestStart, ambiguous };
 }
 
 // The highlighted text, derived from content (which is HTML). Cached by content
 // — it's immutable, so this never goes stale — to avoid re-parsing on every
 // render: applyHighlights re-runs on each resize/scroll reposition.
 const exactTextCache = new Map<string, string>();
-function highlightExactText(highlight: RenderableTextHighlight): string {
+function highlightExactText(highlight: { content?: string }): string {
 	if (!highlight.content) return '';
 	let exact = exactTextCache.get(highlight.content);
 	if (exact === undefined) {
@@ -225,10 +247,14 @@ function highlightExactText(highlight: RenderableTextHighlight): string {
 }
 
 // Prefer the article body so the fallback search ignores nav/chrome/furniture.
+const MESSAGE_SCOPE = 'main, [role="main"]';
+
 function getTextSearchRoot(): Element {
-	return document.querySelector('.obsidian-reader-content article')
-		|| document.querySelector('article')
-		|| document.body;
+	const readerArticle = document.querySelector('.obsidian-reader-content article');
+	if (readerArticle) return readerArticle;
+	const main = document.querySelector(MESSAGE_SCOPE);
+	if (main && main.querySelectorAll('article').length > 1) return main;
+	return document.querySelector('article') ?? document.body;
 }
 
 function htmlToText(html: string): string {
@@ -289,6 +315,8 @@ function getNormalizedTextIndex(): NormalizedTextIndex {
 
 function buildNormalizedTextIndex(root: Element): NormalizedTextIndex {
 	const segments: TextNodeSegment[] = [];
+	const multiArticle = root.matches(MESSAGE_SCOPE);
+	let previousArticle: Element | null = null;
 	let text = '';
 	let prevWasSpace = true; // treat the start as preceded by space so leading whitespace collapses away
 	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
@@ -299,6 +327,16 @@ function buildNormalizedTextIndex(root: Element): NormalizedTextIndex {
 	});
 	let node: Node | null;
 	while ((node = walker.nextNode())) {
+		if (multiArticle) {
+			const article = node.parentElement?.closest('article');
+			if (!article || !root.contains(article)) continue;
+			if (article !== previousArticle) {
+				// Quotes never cross message boundaries.
+				if (previousArticle) text += '\u0000';
+				previousArticle = article;
+				prevWasSpace = true;
+			}
+		}
 		const normStart = text.length;
 		const segPrevWasSpace = prevWasSpace;
 		const raw = node.textContent || '';
@@ -358,8 +396,9 @@ function domPositionForNormalizedOffset(index: NormalizedTextIndex, offset: numb
 }
 
 export function clearTextHighlights(): void {
-	userHighlight?.clear();
+	for (const highlight of userHighlights.values()) highlight.clear();
 	textHighlightRanges.clear();
+	textPaintAttempted = false;
 	normalizedTextIndexCache = null;
 	normalizedTextIndexRoot = null;
 }
@@ -402,18 +441,105 @@ function findTextHighlightAtPoint(x: number, y: number): string | null {
 // Shown on click/tap on any highlight, or on Alt+hover (desktop shortcut).
 // Positioned center-top above the highlight's bounding box.
 
-let highlightDeleteButton: HTMLButtonElement | null = null;
+let highlightActions: HTMLElement | null = null;
 let currentDeleteTargetId: string | null = null;
 let deleteButtonShownViaAlt = false;
 
-function ensureHighlightDeleteButton(): HTMLButtonElement {
-	if (highlightDeleteButton) return highlightDeleteButton;
+function actionButton(className: string, message: string): HTMLButtonElement {
+	const button = document.createElement('button');
+	button.type = 'button';
+	button.className = className;
+	button.textContent = getMessage(message);
+	return button;
+}
+
+function positionNoteEditor(actions: HTMLElement, rect: DOMRect, left: number, top: number): void {
+	const margin = 4;
+	const x = Math.max(margin, Math.min(left, window.innerWidth - rect.width - margin));
+	const y = Math.max(margin, Math.min(top, window.innerHeight - rect.height - margin));
+	// Apply viewport deltas to the existing document-relative position.
+	actions.style.left = `${parseFloat(actions.style.left) + x - rect.left}px`;
+	actions.style.top = `${parseFloat(actions.style.top) + y - rect.top}px`;
+}
+
+function createNoteDragHandle(actions: HTMLElement, editor: HTMLElement): HTMLElement {
+	const handle = document.createElement('header');
+	handle.className = 'obsidian-highlight-note-drag-handle';
+	handle.textContent = getMessage('highlightNote');
+	let drag: { pointerId: number; offsetX: number; offsetY: number } | undefined;
+	handle.addEventListener('pointerdown', event => {
+		if (drag || !event.isPrimary || event.button !== 0) return;
+		const rect = editor.getBoundingClientRect();
+		handle.setPointerCapture(event.pointerId);
+		drag = { pointerId: event.pointerId, offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top };
+		// Do not start a page selection or emit compatibility mouse events.
+		event.preventDefault();
+	});
+	handle.addEventListener('pointermove', event => {
+		if (!drag || event.pointerId !== drag.pointerId) return;
+		positionNoteEditor(actions, editor.getBoundingClientRect(), event.clientX - drag.offsetX, event.clientY - drag.offsetY);
+	});
+	const endDrag = (event: PointerEvent) => {
+		if (event.pointerId === drag?.pointerId) drag = undefined;
+	};
+	handle.addEventListener('pointerup', endDrag);
+	handle.addEventListener('pointercancel', endDrag);
+	handle.addEventListener('lostpointercapture', endDrag);
+	return handle;
+}
+
+function openNoteEditor(actions: HTMLElement, id: string): void {
+	const editor = document.createElement('form');
+	editor.className = 'obsidian-highlight-note-editor';
+	editor.appendChild(createNoteDragHandle(actions, editor));
+	const notes = getHighlightNotes(id);
+	const fields = (notes.length ? notes : ['']).map((note, index) => {
+		const field = document.createElement('textarea');
+		field.setAttribute('aria-label', `${getMessage('highlightNote')} ${index + 1}`);
+		field.value = note;
+		editor.appendChild(field);
+		return field;
+	});
+	const save = actionButton('obsidian-highlight-note-save', 'save');
+	save.type = 'submit';
+	const cancel = actionButton('obsidian-highlight-note-cancel', 'cancel');
+	cancel.addEventListener('click', hideHighlightDeleteButton);
+	const footer = document.createElement('div');
+	footer.append(save, cancel);
+	editor.appendChild(footer);
+	editor.addEventListener('submit', event => {
+		event.preventDefault();
+		event.stopPropagation();
+		saveHighlightNotes(id, fields.map(field => field.value));
+		hideHighlightDeleteButton();
+	});
+	editor.addEventListener('keydown', event => {
+		// Keep Escape and text undo local, even while highlighter mode is active.
+		event.stopPropagation();
+		if (event.key === 'Escape') hideHighlightDeleteButton();
+	});
+	actions.appendChild(editor);
+	actions.classList.add('is-editing');
+	const rect = editor.getBoundingClientRect();
+	positionNoteEditor(actions, rect, rect.left, rect.top);
+	fields[0].focus({ preventScroll: true });
+}
+
+function ensureHighlightActions(): HTMLElement {
+	if (highlightActions?.isConnected) return highlightActions;
+	const actions = document.createElement('div');
+	actions.className = 'obsidian-highlight-actions';
+	actions.id = 'obsidian-highlight-actions';
+	actions.hidden = true;
+	const edit = actionButton('obsidian-highlight-note-edit', 'addHighlightNote');
+	edit.addEventListener('click', () => {
+		if (currentDeleteTargetId) openNoteEditor(actions, currentDeleteTargetId);
+	});
 	const btn = document.createElement('button');
 	btn.type = 'button';
 	btn.className = 'obsidian-highlight-delete';
 	btn.setAttribute('aria-label', getMessage('remove'));
 	setElementHTML(btn, `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg><span>${getMessage('remove')}</span>`);
-	btn.style.display = 'none';
 	btn.addEventListener('mousedown', e => e.stopPropagation());
 	btn.addEventListener('click', (e) => {
 		e.stopPropagation();
@@ -422,9 +548,10 @@ function ensureHighlightDeleteButton(): HTMLButtonElement {
 			void deleteHighlightById(currentDeleteTargetId);
 		}
 	});
-	document.body.appendChild(btn);
-	highlightDeleteButton = btn;
-	return btn;
+	actions.append(edit, btn);
+	document.body.appendChild(actions);
+	highlightActions = actions;
+	return actions;
 }
 
 function showHighlightDeleteButtonForText(id: string): void {
@@ -450,18 +577,23 @@ function showHighlightDeleteButtonForOverlay(overlay: HTMLElement): void {
 }
 
 function positionDeleteButton(id: string, centerX: number, top: number): void {
-	const btn = ensureHighlightDeleteButton();
+	const actions = ensureHighlightActions();
 	currentDeleteTargetId = id;
-	btn.style.display = 'flex';
-	const btnWidth = btn.offsetWidth || 80;
-	const idealLeft = centerX - btnWidth / 2;
-	const clampedLeft = Math.max(4, Math.min(idealLeft, window.innerWidth - btnWidth - 4));
-	btn.style.left = `${clampedLeft + window.scrollX}px`;
-	btn.style.top = `${top + window.scrollY - 28}px`;
+	const edit = actions.querySelector<HTMLButtonElement>('.obsidian-highlight-note-edit')!;
+	edit.textContent = getMessage(getHighlightNotes(id).length ? 'editHighlightNote' : 'addHighlightNote');
+	actions.hidden = false;
+	const width = actions.offsetWidth || 160;
+	const left = Math.max(4, Math.min(centerX - width / 2, window.innerWidth - width - 4));
+	actions.style.left = `${left + window.scrollX}px`;
+	actions.style.top = `${Math.max(4, top - 28) + window.scrollY}px`;
 }
 
 export function hideHighlightDeleteButton(): void {
-	if (highlightDeleteButton) highlightDeleteButton.style.display = 'none';
+	if (highlightActions) {
+		highlightActions.hidden = true;
+		highlightActions.classList.remove('is-editing');
+		highlightActions.querySelector('.obsidian-highlight-note-editor')?.remove();
+	}
 	currentDeleteTargetId = null;
 }
 
@@ -506,13 +638,19 @@ function handleHighlightClick(event: MouseEvent) {
 	const target = event.target as Element | null;
 
 	// Clicking the remove button, selection button, or a link — let native behavior run.
-	if (target?.closest('.obsidian-highlight-delete, .obsidian-selection-action, a[href]')) return;
+	if (target?.closest('.obsidian-highlight-actions, .obsidian-selection-action')) return;
+	if (target?.closest('a[href]')) {
+		hideHighlightDeleteButton();
+		return;
+	}
 
 	// Don't show the remove button immediately after creating a highlight —
 	// the click that ends a drag-selection shouldn't also surface "Remove".
 	if (Date.now() - lastHighlightCreatedAt < 300) return;
 
 	const { clientX, clientY } = event;
+	hideHighlightDeleteButton();
+	deleteButtonShownViaAlt = false;
 
 	// Text highlight: hit-test stored Ranges.
 	const textId = findTextHighlightAtPoint(clientX, clientY);
@@ -546,6 +684,8 @@ export function handleMouseUp(event: MouseEvent | TouchEvent) {
 		target = document.elementFromPoint(touch.clientX, touch.clientY) as Element;
 	}
 
+	if (target?.closest('.obsidian-highlight-actions, .obsidian-selection-action')) return;
+
 	const selection = window.getSelection();
 	if (selection && !selection.isCollapsed) {
 		// When the user drags past the left/right edge of the content area,
@@ -567,9 +707,6 @@ export function handleMouseUp(event: MouseEvent | TouchEvent) {
 		handleTextSelection(selection);
 		return;
 	}
-
-	// Delete button / selection action button — let their own handlers run.
-	if (target.closest('.obsidian-highlight-delete, .obsidian-selection-action')) return;
 
 	// Block-level one-click highlight (figure, img, table, pre, picture).
 	const block = findBlockToHighlight(target);
@@ -597,10 +734,12 @@ export function handleTouchMove(event: TouchEvent) {
 // API; element highlights (figure, img, table, pre, picture) get one overlay
 // div positioned over the target element.
 export function planHighlightOverlayRects(target: Element | null, highlight: AnyHighlightData) {
+	const hasNotes = getHighlightNotes(highlight.id).some(note => note.trim());
 	if (highlight.type === 'text') {
 		// Text highlights re-anchor themselves (XPath, then content fallback),
 		// so they don't need a resolved target element.
-		renderTextHighlight(highlight);
+		textPaintAttempted = true;
+		renderTextHighlight(highlight, hasNotes);
 		return;
 	}
 	// Element highlights position an overlay over the target, so a stale XPath
@@ -615,9 +754,7 @@ export function planHighlightOverlayRects(target: Element | null, highlight: Any
 	overlay.style.top = `${rect.top + window.scrollY - 2}px`;
 	overlay.style.width = `${rect.width + 4}px`;
 	overlay.style.height = `${rect.height + 4}px`;
-	if (highlight.notes && highlight.notes.length > 0) {
-		overlay.setAttribute('data-notes', JSON.stringify(highlight.notes));
-	}
+	if (hasNotes) overlay.classList.add('obsidian-highlight-overlay-annotated');
 	const atPoint = document.elementFromPoint(rect.left, rect.top);
 	if (atPoint && isDarkColor(getEffectiveBackgroundColor(atPoint as HTMLElement))) {
 		overlay.classList.add('obsidian-highlight-overlay-dark');
@@ -649,24 +786,74 @@ function updateHighlightOverlayPositions() {
 }
 
 const throttledUpdateHighlights = throttle(() => {
-	if (!isApplyingHighlights) updateHighlightOverlayPositions();
+	if (!isApplyingHighlights && isHighlightPaintCurrent()) updateHighlightOverlayPositions();
 }, 100);
 
 window.addEventListener('resize', () => { throttledUpdateHighlights(); hideHighlightDeleteButton(); });
 window.addEventListener('scroll', throttledUpdateHighlights);
+
+function isHighlightUi(node: Node): boolean {
+	const element = node instanceof Element ? node : node.parentElement;
+	return !!element?.closest(`${IGNORED_BOUNDARY_SELECTOR}, .obsidian-highlight-overlay, script, style, noscript`);
+}
+
+function needsTextRange(record: AnyHighlightData): boolean {
+	if (record.type !== 'text') return false;
+	const ranges = textHighlightRanges.get(record.id);
+	return !ranges?.some(range => {
+		const endpoints = rangeEndpoints.get(range);
+		return !range.collapsed && range.startContainer === endpoints?.[0] && range.endContainer === endpoints[1];
+	});
+}
+
+// Preserve healthy ranges and their click targets.
+export function recoverMissingTextHighlights(): void {
+	if (!isHighlightPaintCurrent()) return;
+	const getIndex = freshTextIndex();
+	for (const record of highlights) {
+		if (record.type !== 'text' || !needsTextRange(record)) continue;
+		const range = locateTextHighlight(record, getIndex);
+		if (!range) continue;
+		const hasNotes = getHighlightNotes(record.id).some(note => note.trim());
+		const group = ensureUserHighlight(hasNotes ? ANNOTATED_HIGHLIGHT_NAME : USER_HIGHLIGHT_NAME);
+		if (!group) continue;
+		for (const stale of textHighlightRanges.get(record.id) ?? []) group.delete(stale);
+		textHighlightRanges.delete(record.id);
+		trackTextHighlight(record.id, group, range);
+	}
+}
+
+let pendingTextRecovery: number | undefined;
+function recoverTextHighlights(mutations: MutationRecord[]): void {
+	if (!textPaintAttempted || pendingTextRecovery !== undefined || !highlights.some(needsTextRange)) return;
+	if (!mutations.some(mutation => mutation.type !== 'attributes')) return;
+	// A quote can span sibling nodes inserted in separate render passes.
+	// Batch changes and search the assembled text, once for all missing rows.
+	pendingTextRecovery = window.setTimeout(() => {
+		pendingTextRecovery = undefined;
+		if (textPaintAttempted) recoverMissingTextHighlights();
+	}, 200);
+}
 
 // Mutation observer re-positions element overlays when the page reflows.
 // Lazily connected — observing document.body on every page the extension
 // runs on (before any highlights exist) is wasted work, especially on busy
 // SPAs. syncHoverListener connects/disconnects based on need.
 const observer = new MutationObserver((mutations) => {
-	if (isApplyingHighlights) return;
-	const shouldUpdate = mutations.some(m => {
-		if (!(m.target instanceof Element) || m.target.id.startsWith('obsidian-highlight')) return false;
-		return m.type === 'childList'
-			|| (m.type === 'attributes' && (m.attributeName === 'style' || m.attributeName === 'class'));
+	if (isApplyingHighlights || !document.body) return;
+	if (observedBody !== document.body) syncHoverListener();
+	if (!isHighlightPaintCurrent()) {
+		if (textPaintAttempted || document.querySelector('.obsidian-highlight-overlay')) removeExistingHighlights();
+		return;
+	}
+	const pageMutations = mutations.filter(mutation => {
+		if (isHighlightUi(mutation.target)) return false;
+		if (mutation.type !== 'childList') return true;
+		return [...Array.from(mutation.addedNodes), ...Array.from(mutation.removedNodes)].some(node => !isHighlightUi(node));
 	});
-	if (shouldUpdate) throttledUpdateHighlights();
+	if (!pageMutations.length) return;
+	recoverTextHighlights(pageMutations);
+	if (pageMutations.some(mutation => mutation.type !== 'characterData')) throttledUpdateHighlights();
 });
 
 // cursor:pointer on highlight hover + Alt+hover to surface the Remove
@@ -703,7 +890,7 @@ function handleHighlightHover(event: MouseEvent) {
 // Click + mousemove + mutation observer attached lazily — only when
 // highlights exist on this page OR highlighter is active.
 let listenersAttached = false;
-let observerAttached = false;
+let observedBody: HTMLElement | null = null;
 export function syncHoverListener(): void {
 	const isActive = document.body.classList.contains('obsidian-highlighter-active');
 	const needed = highlights.length > 0 || isActive;
@@ -721,18 +908,21 @@ export function syncHoverListener(): void {
 		listenersAttached = false;
 		hideHighlightDeleteButton();
 	}
-	if (needed && !observerAttached) {
+	if (needed && observedBody !== document.body) {
+		observer.disconnect();
+		// Observe only direct children of html so a replaced body is rebound.
+		observer.observe(document.documentElement, { childList: true });
 		observer.observe(document.body, {
 			childList: true,
 			subtree: true,
 			attributes: true,
 			attributeFilter: ['style', 'class'],
-			characterData: false,
+			characterData: true,
 		});
-		observerAttached = true;
-	} else if (!needed && observerAttached) {
+		observedBody = document.body;
+	} else if (!needed && observedBody) {
 		observer.disconnect();
-		observerAttached = false;
+		observedBody = null;
 	}
 }
 

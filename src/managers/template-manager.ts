@@ -132,6 +132,37 @@ export function createDefaultTemplate(): Template {
 	};
 }
 
+/** Offer an opt-in clipper template without writing it into the user's synced templates. */
+export function withReadingExcerptsTemplate(savedTemplates: readonly Template[]): Template[] {
+	return [...savedTemplates, {
+		id: 'builtin-reading-excerpts',
+		name: '阅读摘录与想法',
+		behavior: 'create',
+		noteNameFormat: '{{title}}',
+		path: 'Clippings',
+		properties: [],
+		triggers: [],
+		noteContentFormat: [
+			'来源：<{{url}}>',
+			'',
+			'{% if highlights %}',
+			'{% for excerpt in highlights %}',
+			'> {{excerpt.text|replace:"\\n":"\\n> "}}',
+			'',
+			'{% if excerpt.notes %}',
+			'想法：',
+			'',
+			'{% for thought in excerpt.notes %}',
+			'{{thought}}',
+			'',
+			'{% endfor %}',
+			'{% endif %}',
+			'{% endfor %}',
+			'{% endif %}',
+		].join('\n'),
+	}];
+}
+
 export function getEditingTemplateIndex(): number {
 	return editingTemplateIndex;
 }

@@ -267,6 +267,10 @@ body.obsidian-highlighter-active {
 		mix-blend-mode: screen;
 		background-color: rgba(255, 235, 0, 0.25);
 	}
+
+	&.obsidian-highlight-overlay-annotated {
+		outline: 2px dotted #ba7827;
+	}
 }
 
 // CSS Custom Highlight API: paints text-type highlights without DOM mutation.
@@ -277,6 +281,11 @@ body.obsidian-highlighter-active {
 // visible without requiring mode activation.
 ::highlight(obsidian-highlight) {
 	background-color: rgba(255, 235, 0, 0.35);
+}
+
+::highlight(obsidian-annotated-highlight) {
+	background-color: rgba(255, 235, 0, 0.35);
+	text-decoration: underline dotted #ba7827;
 }
 
 // Shared base for floating action buttons (Remove highlight, Highlight selection).
@@ -324,6 +333,76 @@ body.obsidian-highlighter-active {
 			height: 16px;
 		}
 	}
+}
+
+.obsidian-highlight-actions {
+	position: absolute;
+	display: flex;
+	gap: 4px;
+	z-index: 999999999;
+	color-scheme: dark;
+	font: 500 13px/1.3 system-ui, sans-serif;
+
+	&[hidden], &.is-editing > button {
+		display: none;
+	}
+
+	> button, form button {
+		position: static;
+		display: inline-flex;
+		align-items: center;
+		font: inherit;
+		border: 1px solid #606060;
+		border-radius: 10px;
+		background: #353535;
+		color: #f0f0f0;
+		padding: 4px 8px;
+		cursor: pointer;
+
+		&:hover { background: #484848; }
+	}
+}
+
+.obsidian-highlight-note-editor {
+	box-sizing: border-box;
+	display: grid;
+	gap: 8px;
+	width: min(320px, calc(100vw - 8px));
+	max-height: 75vh;
+	overflow: auto;
+	margin: 0;
+	padding: 10px;
+	border: 1px solid #606060;
+	border-radius: 10px;
+	background: #272727;
+	color: #f0f0f0;
+	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+
+	.obsidian-highlight-note-drag-handle {
+		padding: 2px 0 6px;
+		border-bottom: 1px solid #606060;
+		font-weight: 600;
+		cursor: grab;
+		touch-action: none;
+		user-select: none;
+
+		&:active { cursor: grabbing; }
+	}
+
+	textarea {
+		box-sizing: border-box;
+		width: 100%;
+		min-height: 3.5em;
+		padding: 5px;
+		resize: vertical;
+		font: inherit;
+		color: inherit;
+		background: #353535;
+		border: 1px solid #606060;
+		border-radius: 4px;
+	}
+
+	> div { display: flex; gap: 6px; }
 }
 
 @keyframes clipperOpenAnimation {

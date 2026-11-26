@@ -8,7 +8,7 @@ import { initializeIcons, getPropertyTypeIcon } from '../icons/icons';
 import { findMatchingTemplate, initializeTriggers } from '../utils/triggers';
 import { getLocalStorage, setLocalStorage, loadSettings, generalSettings, Settings } from '../utils/storage-utils';
 import { escapeHtml, unescapeValue } from '../utils/string-utils';
-import { loadTemplates, createDefaultTemplate } from '../managers/template-manager';
+import { loadTemplates, createDefaultTemplate, withReadingExcerptsTemplate } from '../managers/template-manager';
 import browser from '../utils/browser-polyfill';
 import { addBrowserClassToHtml, detectBrowser } from '../utils/browser-detection';
 import { createElementWithClass } from '../utils/dom-utils';
@@ -23,6 +23,7 @@ import { sanitizeFileName } from '../utils/string-utils';
 import { saveFile } from '../utils/file-utils';
 import { translatePage, getMessage, setupLanguageAndDirection } from '../utils/i18n';
 import { formatPropertyValue } from '../utils/shared';
+import { copyToClipboard as writeDraftClipboard } from '../utils/clipboard-utils';
 
 interface ReaderModeResponse {
 	success: boolean;
@@ -196,6 +197,7 @@ async function initializeExtension(tabId: number) {
 
 		// Initialize triggers to speed up template matching
 		initializeTriggers(templates);
+		templates = withReadingExcerptsTemplate(templates);
 
 		currentTemplate = templates[0];
 		debugLog('Templates', 'Current template set to:', currentTemplate);
@@ -1357,6 +1359,29 @@ async function handleClipObsidian(): Promise<void> {
 		const noteName = isDailyNote ? '' : noteNameField?.value || '';
 		const path = isDailyNote ? '' : pathField?.value || '';
 
+		const destination = (document.getElementById('clip-destination') as HTMLSelectElement | null)?.value;
+		if (destination && destination !== 'template') {
+			const url = currentVariables['{{url}}'] || '';
+			const source = url ? '来源：<' + url + '>' : '';
+			const content = noteContentField.value;
+			let excerpt = source && !content.includes(url) ? source + '\n\n' + content : content;
+			let note = frontmatter + excerpt;
+			if (currentVariables['{{highlights}}'] && currentTemplate.id !== 'builtin-reading-excerpts' && currentTabId !== undefined) {
+				const reading = withReadingExcerptsTemplate([])[0];
+				excerpt = await compileTemplate(currentTabId, reading.noteContentFormat, currentVariables, url);
+				note = fileContent.trimEnd() + '\n\n' + excerpt;
+			}
+			const id = crypto.randomUUID();
+			const filename = sanitizeFileName(noteNameField?.value || currentVariables['{{title}}'] || '摘录');
+			const suggestedPath = [pathField?.value?.replace(/\/+$/, ''), filename].filter(Boolean).join('/');
+			const draft = { format: 'clip-destination-v1', id, mode: destination, path: suggestedPath, note, excerpt };
+			if (!await writeDraftClipboard(JSON.stringify(draft))) throw Error('无法传递剪藏内容。');
+			const params = new URLSearchParams({ id });
+			if (selectedVault) params.set('vault', selectedVault);
+			const reply = await browser.runtime.sendMessage({ action: 'openObsidianUrl', url: 'obsidian://clip-destination?' + params }) as { success: boolean };
+			if (!reply?.success) throw Error('无法打开 Obsidian。');
+			return;
+		}
 		await saveToObsidian(fileContent, noteName, path, selectedVault, currentTemplate.behavior);
 		const tabInfo = await getCurrentTabInfo();
 		await incrementStat('addToObsidian', selectedVault, path, tabInfo.url, tabInfo.title);

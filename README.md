@@ -4,6 +4,15 @@ Obsidian Web Clipper helps you highlight and capture the web in your favorite br
 - **[Documentation](https://help.obsidian.md/web-clipper)**
 - **[Troubleshooting](https://help.obsidian.md/web-clipper/troubleshoot)**
 
+## 个人版安装与使用
+
+1. 在本分支运行 `npm ci` 和 `npm run build:chrome`。
+2. 在 Chrome 扩展程序页面开启开发者模式，选择「加载已解压的扩展程序」，打开构建生成的 `dist` 目录。
+3. 将 `builds/clip-destination` 文件夹复制到目标 Obsidian 桌面库的 `.obsidian/plugins/` 下，在第三方插件中启用「剪藏目的地」。
+4. 在原网页打开剪藏器。选择「阅读摘录与想法」可导出高亮和对应批注。在「导出目的地」选择新建笔记、已有笔记和段落或今日临时记录，然后在 Obsidian 核对内容和位置，点击「确认写入」。
+
+「今日临时记录」会查找唯一覆盖本地当天的活动周计划。周计划需有 `type: weekly-plan-review`、`status: active` 和 `start`、`end` 日期，当天标题以月日开头（例如 `11.27 周五`），标题下有一个名为「临时记录」的引用块。如果匹配不到唯一位置，可以手动选择笔记和段落。
+
 ## Get started
 
 Install the extension by downloading it from the official directory for your browser:

@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html id="popup">
 	<head>
+		<meta charset="utf-8">
 		<title data-i18n="extensionName">Obsidian Web Clipper</title>
 		<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
 		<link rel="stylesheet" href="style.css">
@@ -48,6 +49,14 @@
 				<textarea id="note-content-field" rows="4" data-i18n="notesAboutPage"></textarea>
 			</div>
 			<div class="clipper-footer">
+				<label>导出目的地
+					<select id="clip-destination">
+						<option value="template">按当前模板</option>
+						<option value="new">新建笔记…</option>
+						<option value="existing">选择已有笔记和段落…</option>
+						<option value="today">今日临时记录…</option>
+					</select>
+				</label>
 				<div class="vault-path-container">
 					<div id="vault-container" style="display: none;">
 						<select id="vault-select"></select>

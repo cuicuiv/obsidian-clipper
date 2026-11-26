@@ -1,0 +1,9 @@
+{
+  "id": "clip-destination",
+  "name": "剪藏目的地",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "预览网页剪藏，新建笔记或追加到选定标题和折叠块。",
+  "author": "Local",
+  "isDesktopOnly": true
+}

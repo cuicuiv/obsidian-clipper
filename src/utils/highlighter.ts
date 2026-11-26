@@ -8,6 +8,7 @@ import {
 	handleTouchMove,
 	syncHoverListener,
 	markHighlightJustCreated,
+	recoverMissingTextHighlights,
 } from './highlighter-overlays';
 import { detectBrowser, addBrowserClassToHtml } from './browser-detection';
 import dayjs from 'dayjs';
@@ -246,6 +247,31 @@ export function updateHighlights(newHighlights: AnyHighlightData[]) {
 	highlights = newHighlights;
 	bumpHighlightsVersion();
 	addToHistory('add', oldHighlights, newHighlights);
+}
+
+function highlightNoteMembers(id: string): AnyHighlightData[] {
+	const target = highlights.find(highlight => highlight.id === id);
+	if (!target) return [];
+	return target.groupId ? highlights.filter(highlight => highlight.groupId === target.groupId) : [target];
+}
+
+export function getHighlightNotes(id: string): string[] {
+	return highlightNoteMembers(id).flatMap(highlight => highlight.notes ?? []);
+}
+
+export function saveHighlightNotes(id: string, values: string[]): void {
+	const members = highlightNoteMembers(id);
+	if (!members.length) return;
+	const notes = values.filter(value => value.trim().length > 0);
+	if (JSON.stringify(notes) === JSON.stringify(getHighlightNotes(id))) return;
+	const memberSet = new Set(members);
+	// A cross-block selection has one note list. Store it on the first member,
+	// as import does, so rendering and export do not duplicate notes.
+	updateHighlights(highlights.map(highlight => {
+		if (!memberSet.has(highlight)) return highlight;
+		return { ...highlight, notes: highlight === members[0] && notes.length ? notes : undefined };
+	}));
+	commitHighlightChanges();
 }
 
 // Toggle highlighter mode. When active: mouse/touch listeners that create
@@ -1057,11 +1083,24 @@ export function repositionHighlights() {
 	applyHighlights();
 }
 
+let paintedHighlightUrl: string | undefined;
+
+export function isHighlightPaintCurrent(): boolean {
+	return paintedHighlightUrl === normalizeUrl(getPageUrl());
+}
+
+export function recoverMissingClipTextHighlights(): void {
+	if (document.visibilityState === 'hidden' || !document.body) return;
+	if (!generalSettings.alwaysShowHighlights && !document.body.classList.contains('obsidian-highlighter-active')) return;
+	recoverMissingTextHighlights();
+}
+
 export function applyHighlights() {
 	if (isApplyingHighlights) return;
 	if (highlightsVersion === lastAppliedVersion) return;
 
 	isApplyingHighlights = true;
+	paintedHighlightUrl = normalizeUrl(getPageUrl());
 
 	// Always clear — deleting the last highlight must also tear down its
 	// overlay, so we can't early-return on highlights.length === 0.
@@ -1091,6 +1130,10 @@ function commitHighlightChanges() {
 
 export function getHighlights(): string[] {
 	return highlights.map(h => h.content);
+}
+
+export function getHighlightRecords(): AnyHighlightData[] {
+	return [...highlights];
 }
 
 // Group highlights that share a groupId (produced by a single multi-block

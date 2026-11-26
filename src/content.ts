@@ -93,7 +93,7 @@ declare global {
 		extractedContent: { [key: string]: string };
 		schemaOrgData: any;
 		fullHtml: string;
-		highlights: string[];
+		highlights: highlighter.AnyHighlightData[];
 		title: string;
 		description: string;
 		domain: string;
@@ -277,7 +277,7 @@ declare global {
 					extractedContent: extractedContent,
 					favicon: defuddled.favicon,
 					fullHtml: cleanedHtml,
-					highlights: highlighter.getHighlights(),
+					highlights: highlighter.getHighlightRecords(),
 					image: defuddled.image,
 					language: defuddled.language || '',
 					parseTime: defuddled.parseTime,
@@ -293,6 +293,7 @@ declare global {
 					highlighter.setPageTitle(defuddled.title);
 				}
 				highlighter.updatePageDomainSettings({ site: defuddled.site, favicon: defuddled.favicon });
+				if (window.obsidianClipperGeneration === myGeneration) highlighter.recoverMissingClipTextHighlights();
 				sendResponse(response);
 			}).catch((error: unknown) => {
 				console.error('[Obsidian Clipper] getPageContent error:', error);
