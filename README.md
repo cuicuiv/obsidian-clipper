@@ -13,6 +13,16 @@ Obsidian Web Clipper helps you highlight and capture the web in your favorite br
 
 「今日临时记录」会查找唯一覆盖本地当天的活动周计划。周计划需有 `type: weekly-plan-review`、`status: active` 和 `start`、`end` 日期，当天标题以月日开头（例如 `11.27 周五`），标题下有一个名为「临时记录」的引用块。如果匹配不到唯一位置，可以手动选择笔记和段落。
 
+### 在原网页暂停或继续高亮
+
+在要阅读的网页打开个人版扩展，点一次荧光笔图标，即可使用网页浮动工具栏。
+
+- 点 **暂停高亮（Pause highlighting）** 后，可以照常拖选和复制文字。已有高亮和批注保留。
+- 点 **继续高亮（Resume highlighting）** 后，从下一次拖选开始保存高亮。暂停时留下的选区不会被补存。
+- 点 `×` 会关闭工具栏。只想临时阅读时点「暂停高亮」，就能随时在原处继续。
+
+[首版 Release（personal-v1.0.0）](https://github.com/cuicuiv/obsidian-clipper/releases/tag/personal-v1.0.0) 的 Chrome 安装包不含此开关。要使用本分支的开关，请按上方步骤构建。已从同一 `dist` 目录加载过扩展时，在 `chrome://extensions` 对个人版点「重新加载」，再刷新阅读中的网页即可。Obsidian 配套插件无需更新。
+
 ## Get started
 
 Install the extension by downloading it from the official directory for your browser:

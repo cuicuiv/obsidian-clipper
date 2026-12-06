@@ -1,4 +1,10 @@
 {
+	"pauseContinuousHighlighting": {
+		"message": "暂停高亮"
+	},
+	"resumeContinuousHighlighting": {
+		"message": "继续高亮"
+	},
 	"activity": {
 		"message": "活动"
 	},

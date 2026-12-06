@@ -684,7 +684,7 @@ export function handleMouseUp(event: MouseEvent | TouchEvent) {
 		target = document.elementFromPoint(touch.clientX, touch.clientY) as Element;
 	}
 
-	if (target?.closest('.obsidian-highlight-actions, .obsidian-selection-action')) return;
+	if (target?.closest('.obsidian-highlighter-menu, .obsidian-highlight-actions, .obsidian-selection-action')) return;
 
 	const selection = window.getSelection();
 	if (selection && !selection.isCollapsed) {

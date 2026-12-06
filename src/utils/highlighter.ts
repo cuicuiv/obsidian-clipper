@@ -12,6 +12,7 @@ import {
 } from './highlighter-overlays';
 import { detectBrowser, addBrowserClassToHtml } from './browser-detection';
 import dayjs from 'dayjs';
+import { getMessage } from './i18n';
 import { generalSettings, loadSettings } from './storage-utils';
 import { normalizeUrl } from './url-utils';
 
@@ -279,7 +280,9 @@ export function saveHighlightNotes(id: string, values: string[]): void {
 // menu appears. When inactive: creation is off, but the hover-delete affordance
 // stays available as long as any highlights exist (managed independently via
 // syncHoverListener, which checks highlights.length).
-export function toggleHighlighterMenu(isActive: boolean) {
+export function toggleHighlighterMenu(isActive: boolean, fromPageSwitch = false) {
+	const wasActive = document.body.classList.contains('obsidian-highlighter-active');
+	document.body.classList.toggle('obsidian-highlighter-paused', fromPageSwitch && !isActive);
 	document.body.classList.toggle('obsidian-highlighter-active', isActive);
 	if (isActive) {
 		document.addEventListener('mouseup', handleMouseUp);
@@ -287,7 +290,7 @@ export function toggleHighlighterMenu(isActive: boolean) {
 		document.addEventListener('touchmove', handleTouchMove);
 		document.addEventListener('touchend', handleMouseUp);
 		document.addEventListener('keydown', handleKeyDown);
-		disableLinkClicks();
+		if (!wasActive) disableLinkClicks();
 		createHighlighterMenu();
 		addBrowserClassToHtml();
 		browser.runtime.sendMessage({ action: "highlighterModeChanged", isActive: true });
@@ -295,7 +298,7 @@ export function toggleHighlighterMenu(isActive: boolean) {
 		// If the user had an active text selection before toggling on,
 		// convert it into a highlight immediately.
 		const selection = document.getSelection();
-		if (selection && !selection.isCollapsed) {
+		if (!fromPageSwitch && selection && !selection.isCollapsed) {
 			handleTextSelection(selection);
 		}
 	} else {
@@ -304,8 +307,8 @@ export function toggleHighlighterMenu(isActive: boolean) {
 		document.removeEventListener('touchmove', handleTouchMove);
 		document.removeEventListener('touchend', handleMouseUp);
 		document.removeEventListener('keydown', handleKeyDown);
-		enableLinkClicks();
-		removeHighlighterMenu();
+		if (wasActive) enableLinkClicks();
+		updateHighlighterMenu();
 		browser.runtime.sendMessage({ action: "highlighterModeChanged", isActive: false });
 	}
 	syncHoverListener();
@@ -398,6 +401,18 @@ export function createHighlighterMenu() {
 	const highlightText = `${highlightCount}`;
 
 	menu.textContent = '';
+	const active = document.body.classList.contains('obsidian-highlighter-active');
+	const modeButton = document.createElement('button');
+	modeButton.type = 'button';
+	modeButton.id = 'obsidian-switch-highlighter';
+	modeButton.setAttribute('aria-pressed', String(active));
+	modeButton.setAttribute('aria-label', getMessage('commandToggleHighlighter'));
+	modeButton.textContent = getMessage(active ? 'pauseContinuousHighlighting' : 'resumeContinuousHighlighting');
+	modeButton.addEventListener('click', () => {
+		toggleHighlighterMenu(!active, true);
+		document.getElementById('obsidian-switch-highlighter')?.focus({ preventScroll: true });
+	});
+	menu.appendChild(modeButton);
 	
 	// Add clip button or no highlights message
 	if (highlightCount > 0) {
@@ -472,6 +487,8 @@ export function createHighlighterMenu() {
 	// Add exit button
 	const exitButton = document.createElement('button');
 	exitButton.id = 'obsidian-exit-highlighter';
+	exitButton.title = getMessage('close');
+	exitButton.setAttribute('aria-label', exitButton.title);
 	const exitSvg = createSVG({
 		width: '16',
 		height: '16',
@@ -1365,7 +1382,7 @@ export function clearHighlights() {
 
 export function updateHighlighterMenu() {
 	removeHighlighterMenu();
-	if (document.body.classList.contains('obsidian-highlighter-active')) {
+	if (document.body.matches('.obsidian-highlighter-active, .obsidian-highlighter-paused')) {
 		createHighlighterMenu();
 	}
 }

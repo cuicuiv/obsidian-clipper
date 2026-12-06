@@ -1,4 +1,10 @@
 {
+	"pauseContinuousHighlighting": {
+		"message": "Pause highlighting"
+	},
+	"resumeContinuousHighlighting": {
+		"message": "Resume highlighting"
+	},
 	"activity": {
 		"message": "Activity"
 	},

@@ -1,4 +1,10 @@
 {
+	"pauseContinuousHighlighting": {
+		"message": "暫停標記"
+	},
+	"resumeContinuousHighlighting": {
+		"message": "繼續標記"
+	},
 	"activity": {
 		"message": "活動"
 	},
